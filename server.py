@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Game download scheduler for Steam and Epic Games.
 
-Runs a loopback-only web UI and a background scheduler. At the configured
-start time it opens Steam and the Epic Games Launcher so queued downloads
-run; at the configured stop time it closes them and puts the PC to sleep.
+Runs a web UI and a background scheduler. At the configured start time it
+opens Steam and the Epic Games Launcher so queued downloads run; at the
+configured stop time it closes them and puts the PC to sleep.
 
 Standard library only. No admin rights required: it binds to 127.0.0.1,
 uses per-user paths, and is started at logon by a limited-privilege task.
@@ -17,6 +17,7 @@ import hmac
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -41,6 +42,10 @@ DEFAULT_CONFIG = {
     "launch_steam": True,
     "launch_epic": True,
     "steam_apps": [],
+    "steam_install_mode": "queue",
+    "steamcmd_path": "",
+    "steamcmd_username": "",
+    "steamcmd_install_dir": "",
     "close_launchers_on_stop": True,
     "sleep_on_stop": True,
     "sleep_grace_minutes": 60,
@@ -146,6 +151,14 @@ def normalize_config(data: dict) -> dict:
             raise ValueError(f"Steam app id must be numeric: {app!r}")
         cleaned.append(app)
     out["steam_apps"] = cleaned
+    mode = str(out.get("steam_install_mode", "queue")).strip().lower()
+    if mode not in ("queue", "prompt", "steamcmd"):
+        raise ValueError(
+            "steam_install_mode must be 'queue', 'prompt' or 'steamcmd'"
+        )
+    out["steam_install_mode"] = mode
+    for key in ("steamcmd_path", "steamcmd_username", "steamcmd_install_dir"):
+        out[key] = str(out.get(key, "") or "").strip()
     try:
         grace = int(out.get("sleep_grace_minutes", 60))
         if grace < 0:
@@ -232,6 +245,23 @@ def find_epic() -> str | None:
     return None
 
 
+def find_steamcmd(cfg: dict) -> str | None:
+    candidates: list[str] = []
+    configured = str(cfg.get("steamcmd_path") or "").strip()
+    if configured:
+        candidates.append(configured)
+    local = os.environ.get("LOCALAPPDATA", "")
+    if local:
+        candidates.append(os.path.join(local, "steamcmd", "steamcmd.exe"))
+    candidates.append(r"C:\steamcmd\steamcmd.exe")
+    candidates.append(r"C:\Program Files\steamcmd\steamcmd.exe")
+    candidates.append(r"C:\Program Files (x86)\steamcmd\steamcmd.exe")
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return shutil.which("steamcmd.exe") or shutil.which("steamcmd")
+
+
 def process_running(image_name: str) -> bool:
     try:
         out = subprocess.run(
@@ -289,7 +319,135 @@ def _taskkill(image_name: str) -> None:
 # --------------------------------------------------------------------------- #
 # Actions
 # --------------------------------------------------------------------------- #
+STEAMCMD_LOCK = threading.RLock()
+STEAMCMD_PROC: subprocess.Popen | None = None
+STEAMCMD_BUSY = False
+
+
+def _steamcmd_script(appid: str, install_dir: str, username: str) -> str:
+    """SteamCMD commands, fed on stdin.
+
+    No password is ever supplied here: SteamCMD reuses the session cached by
+    its own one-time interactive login (or runs as 'anonymous').
+    """
+    lines: list[str] = []
+    if install_dir:
+        lines.append(f'force_install_dir "{install_dir}"')
+    if username:
+        lines.append(f"login {username}")
+    else:
+        lines.append("login anonymous")
+    lines.append(f"app_update {appid} validate")
+    lines.append("quit")
+    return "\n".join(lines) + "\n"
+
+
+def steamcmd_install(cfg: dict) -> None:
+    """Install cfg['steam_apps'] unattended with SteamCMD (no drive dialog)."""
+    global STEAMCMD_PROC, STEAMCMD_BUSY
+    try:
+        exe = find_steamcmd(cfg)
+        if not exe:
+            log("SteamCMD not found; set steamcmd_path or install SteamCMD.")
+            return
+        apps = [str(a) for a in cfg.get("steam_apps", []) if str(a).isdigit()]
+        if not apps:
+            log("SteamCMD mode: no Steam app IDs configured.")
+            return
+        username = str(cfg.get("steamcmd_username") or "").strip()
+        base_dir = str(cfg.get("steamcmd_install_dir") or "").strip()
+        for appid in apps:
+            install_dir = os.path.join(base_dir, appid) if base_dir else ""
+            log(
+                f"SteamCMD: installing app {appid}"
+                + (f" into {install_dir}" if install_dir else "")
+                + "."
+            )
+            try:
+                proc = subprocess.Popen(
+                    [exe],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except OSError as exc:
+                log(f"SteamCMD failed to start: {exc}")
+                return
+            with STEAMCMD_LOCK:
+                STEAMCMD_PROC = proc
+            try:
+                proc.stdin.write(
+                    _steamcmd_script(appid, install_dir, username)
+                )
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    low = line.lower()
+                    if any(
+                        word in low
+                        for word in ("success", "error", "failed", "logged in")
+                    ):
+                        log(f"SteamCMD: {line}")
+            except (OSError, ValueError):
+                pass
+            try:
+                code = proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                code = proc.wait()
+            stopped = getattr(proc, "_stopped", False)
+            with STEAMCMD_LOCK:
+                if STEAMCMD_PROC is proc:
+                    STEAMCMD_PROC = None
+            if stopped:
+                log("SteamCMD: stopped.")
+                return
+            if code == 0:
+                log(f"SteamCMD: app {appid} finished.")
+            else:
+                log(f"SteamCMD: app {appid} exited with code {code}.")
+    finally:
+        with STEAMCMD_LOCK:
+            STEAMCMD_BUSY = False
+
+
+def start_steamcmd(cfg: dict) -> None:
+    global STEAMCMD_BUSY
+    with STEAMCMD_LOCK:
+        if STEAMCMD_BUSY:
+            log("SteamCMD already running.")
+            return
+        STEAMCMD_BUSY = True
+    threading.Thread(target=steamcmd_install, args=(cfg,), daemon=True).start()
+
+
+def stop_steamcmd() -> None:
+    with STEAMCMD_LOCK:
+        proc = STEAMCMD_PROC
+    if proc and proc.poll() is None:
+        proc._stopped = True
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log("Stopped SteamCMD.")
+
+
 def start_downloads(cfg: dict) -> None:
+    mode = str(cfg.get("steam_install_mode", "queue")).strip().lower()
     if cfg.get("launch_steam"):
         steam = find_steam()
         if not steam:
@@ -301,15 +459,18 @@ def start_downloads(cfg: dict) -> None:
                 launch_detached(steam)
                 log("Started Steam.")
                 time.sleep(4)
-            for appid in cfg.get("steam_apps", []):
-                appid = str(appid).strip()
-                if appid.isdigit():
-                    try:
-                        open_uri(f"steam://install/{appid}")
-                        log(f"Requested Steam install for app {appid}.")
-                    except OSError as exc:
-                        log(f"Could not open steam://install/{appid}: {exc}")
-                    time.sleep(1)
+            if mode == "prompt":
+                for appid in cfg.get("steam_apps", []):
+                    appid = str(appid).strip()
+                    if appid.isdigit():
+                        try:
+                            open_uri(f"steam://install/{appid}")
+                            log(f"Requested Steam install for app {appid}.")
+                        except OSError as exc:
+                            log(f"Could not open steam://install/{appid}: {exc}")
+                        time.sleep(1)
+            elif mode == "steamcmd":
+                start_steamcmd(cfg)
             try:
                 open_uri("steam://open/downloads")
             except OSError:
@@ -326,6 +487,7 @@ def start_downloads(cfg: dict) -> None:
 
 
 def stop_launchers(cfg: dict) -> None:
+    stop_steamcmd()
     if not cfg.get("close_launchers_on_stop", True):
         return
     steam = find_steam()
@@ -485,6 +647,8 @@ def build_state() -> dict:
         "in_window": active,
         "steam_exe": find_steam(),
         "epic_exe": find_epic(),
+        "steamcmd_exe": find_steamcmd(cfg),
+        "steamcmd_running": STEAMCMD_BUSY,
         "steam_running": process_running("steam.exe"),
         "epic_running": process_running("EpicGamesLauncher.exe"),
         "lan_ip": detect_lan_ip(),

@@ -47,7 +47,7 @@
   .pill.warn { background: rgba(240,180,41,.15); color: var(--warn); }
   label.field { display: block; margin-bottom: 12px; }
   label.field span { display: block; color: var(--muted); margin-bottom: 4px; font-size: 12px; }
-  input[type=text], input[type=time], input[type=number], textarea {
+  input[type=text], input[type=time], input[type=number], input[type=password], select, textarea {
     width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
     background: #0d1117; color: var(--text); font: inherit;
   }
@@ -89,6 +89,7 @@
       <div class="row"><span class="k">Phase</span><span id="st-phase" class="pill">…</span></div>
       <div class="row"><span class="k">In active window</span><span id="st-window" class="pill">…</span></div>
       <div class="row"><span class="k">Steam</span><span id="st-steam" class="pill">…</span></div>
+      <div class="row"><span class="k">SteamCMD</span><span id="st-steamcmd" class="pill">…</span></div>
       <div class="row"><span class="k">Epic Games</span><span id="st-epic" class="pill">…</span></div>
       <div class="row"><span class="k">Now</span><span id="st-now" class="muted small">…</span></div>
       <div class="row"><span class="k">Web UI</span><span id="st-url" class="small">…</span></div>
@@ -134,6 +135,20 @@
           <input type="password" id="auth_password" autocomplete="new-password" placeholder="(unchanged)"></label>
         <label class="field"><span>Steam app IDs to install (comma-separated, optional)</span>
           <textarea id="steam_apps" placeholder="e.g. 440, 730"></textarea></label>
+        <label class="field"><span>Steam install mode</span>
+          <select id="steam_install_mode">
+            <option value="queue">queue — just open Steam; queued downloads resume (no dialog)</option>
+            <option value="prompt">prompt — send steam://install/&lt;id&gt; (asks for the drive)</option>
+            <option value="steamcmd">steamcmd — install the app IDs unattended</option>
+          </select></label>
+        <div class="two">
+          <label class="field"><span>SteamCMD path (blank = auto-detect)</span>
+            <input type="text" id="steamcmd_path" placeholder="C:\steamcmd\steamcmd.exe"></label>
+          <label class="field"><span>SteamCMD install folder (blank = SteamCMD default)</span>
+            <input type="text" id="steamcmd_install_dir" placeholder="D:\SteamLibrary"></label>
+        </div>
+        <label class="field"><span>SteamCMD username (blank = anonymous; log in once in SteamCMD to cache the session)</span>
+          <input type="text" id="steamcmd_username" autocomplete="off" placeholder="(anonymous)"></label>
         <div class="actions">
           <button class="primary" type="submit">Save settings</button>
         </div>
@@ -176,6 +191,9 @@ async function refresh() {
     pill($('st-window'), s.in_window ? 'Yes' : 'No', s.in_window ? 'on' : '');
     pill($('st-steam'), s.steam_running ? 'Running' : (s.steam_exe ? 'Stopped' : 'Not found'),
          s.steam_running ? 'on' : (s.steam_exe ? '' : 'off'));
+    pill($('st-steamcmd'),
+         s.steamcmd_running ? 'Installing' : (s.steamcmd_exe ? 'Idle' : 'Not found'),
+         s.steamcmd_running ? 'on' : (s.steamcmd_exe ? '' : 'off'));
     pill($('st-epic'), s.epic_running ? 'Running' : (s.epic_exe ? 'Stopped' : 'Not found'),
          s.epic_running ? 'on' : (s.epic_exe ? '' : 'off'));
     $('st-now').textContent = s.now.replace('T', ' ');
@@ -205,6 +223,10 @@ function fillForm(c) {
   $('auth_password').value = '';
   $('auth_password').placeholder = c.auth_password_set ? '(unchanged)' : '(not set)';
   $('steam_apps').value = (c.steam_apps || []).join(', ');
+  $('steam_install_mode').value = c.steam_install_mode || 'queue';
+  $('steamcmd_path').value = c.steamcmd_path || '';
+  $('steamcmd_install_dir').value = c.steamcmd_install_dir || '';
+  $('steamcmd_username').value = c.steamcmd_username || '';
 }
 
 $('cfg').addEventListener('input', () => { $('cfg').dataset.dirty = '1'; });
@@ -225,6 +247,10 @@ $('cfg').addEventListener('submit', async (ev) => {
     auth_user: $('auth_user').value.trim() || 'admin',
     auth_password: $('auth_password').value,
     steam_apps: $('steam_apps').value.split(',').map(s => s.trim()).filter(Boolean),
+    steam_install_mode: $('steam_install_mode').value,
+    steamcmd_path: $('steamcmd_path').value.trim(),
+    steamcmd_install_dir: $('steamcmd_install_dir').value.trim(),
+    steamcmd_username: $('steamcmd_username').value.trim(),
   };
   const r = await fetch('/api/config', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
