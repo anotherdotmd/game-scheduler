@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "start_time": "01:00",
+  "stop_time": "07:00",
+  "launch_steam": true,
+  "launch_epic": true,
+  "steam_apps": [],
+  "close_launchers_on_stop": true,
+  "sleep_on_stop": true,
+  "sleep_grace_minutes": 60,
+  "bind_host": "auto",
+  "auth_user": "admin",
+  "auth_password": "",
+  "port": 8787
+}

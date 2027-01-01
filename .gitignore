@@ -1,0 +1,16 @@
+# Local configuration and runtime state — machine-specific, may hold a password
+config.json
+state.json
+*.log
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

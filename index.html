@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Download Scheduler</title>
+<style>
+  :root {
+    --bg: #0f1218;
+    --card: #171c25;
+    --line: #262d3a;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #4f8cff;
+    --good: #35c88a;
+    --warn: #f0b429;
+    --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 940px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px;
+  }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row .k { color: var(--muted); }
+  .pill { padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: #232a37; color: var(--muted); }
+  .pill.on { background: rgba(53,200,138,.15); color: var(--good); }
+  .pill.off { background: rgba(255,107,107,.14); color: var(--bad); }
+  .pill.warn { background: rgba(240,180,41,.15); color: var(--warn); }
+  label.field { display: block; margin-bottom: 12px; }
+  label.field span { display: block; color: var(--muted); margin-bottom: 4px; font-size: 12px; }
+  input[type=text], input[type=time], input[type=number], textarea {
+    width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
+    background: #0d1117; color: var(--text); font: inherit;
+  }
+  textarea { resize: vertical; min-height: 44px; }
+  .check { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .check input { width: 16px; height: 16px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button {
+    cursor: pointer; border: 1px solid var(--line); background: #1e2532;
+    color: var(--text); padding: 9px 14px; border-radius: 7px; font: inherit;
+    font-weight: 600;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { border-color: #5a2b2b; color: #ffb3b3; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+  .log {
+    font: 12px/1.5 ui-monospace, Consolas, monospace; background: #0b0e13;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px;
+    max-height: 220px; overflow: auto; white-space: pre-wrap; color: #b7c0d0;
+  }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    background: #1e2532; border: 1px solid var(--line); padding: 10px 16px;
+    border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Game Download Scheduler</h1>
+  <div class="sub">Opens Steam &amp; Epic at the start time, closes them and sleeps the PC at the stop time.</div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Status</h2>
+      <div class="row"><span class="k">Scheduler</span><span id="st-enabled" class="pill">…</span></div>
+      <div class="row"><span class="k">Phase</span><span id="st-phase" class="pill">…</span></div>
+      <div class="row"><span class="k">In active window</span><span id="st-window" class="pill">…</span></div>
+      <div class="row"><span class="k">Steam</span><span id="st-steam" class="pill">…</span></div>
+      <div class="row"><span class="k">Epic Games</span><span id="st-epic" class="pill">…</span></div>
+      <div class="row"><span class="k">Now</span><span id="st-now" class="muted small">…</span></div>
+      <div class="row"><span class="k">Web UI</span><span id="st-url" class="small">…</span></div>
+      <div class="actions" style="margin-top:14px">
+        <button class="primary" onclick="act('start')">Start downloads now</button>
+        <button onclick="act('stop')">Stop downloads</button>
+        <button class="danger" onclick="act('sleep')">Sleep now</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Schedule</h2>
+      <form id="cfg">
+        <div class="two">
+          <label class="field"><span>Start time (24h)</span>
+            <input type="time" id="start_time" step="60"></label>
+          <label class="field"><span>Stop time (24h)</span>
+            <input type="time" id="stop_time" step="60"></label>
+        </div>
+        <div class="check"><input type="checkbox" id="enabled">
+          <label for="enabled">Enable scheduled start/stop</label></div>
+        <div class="check"><input type="checkbox" id="launch_steam">
+          <label for="launch_steam">Open Steam at start time</label></div>
+        <div class="check"><input type="checkbox" id="launch_epic">
+          <label for="launch_epic">Open Epic Games at start time</label></div>
+        <div class="check"><input type="checkbox" id="close_launchers_on_stop">
+          <label for="close_launchers_on_stop">Close launchers at stop time</label></div>
+        <div class="check"><input type="checkbox" id="sleep_on_stop">
+          <label for="sleep_on_stop">Sleep PC at stop time</label></div>
+        <div class="two">
+          <label class="field"><span>Sleep grace (minutes)</span>
+            <input type="number" id="sleep_grace_minutes" min="0" step="1"></label>
+          <label class="field"><span>Web UI port (restart to apply)</span>
+            <input type="number" id="port" min="1" max="65535" step="1"></label>
+        </div>
+        <div class="two">
+          <label class="field"><span>Bind address (127.0.0.1 = local, auto = LAN IP, or a specific IP)</span>
+            <input type="text" id="bind_host" placeholder="127.0.0.1 or auto"></label>
+          <label class="field"><span>Login user (LAN)</span>
+            <input type="text" id="auth_user" placeholder="admin"></label>
+        </div>
+        <label class="field"><span>Login password (LAN access; leave blank to keep current)</span>
+          <input type="password" id="auth_password" autocomplete="new-password" placeholder="(unchanged)"></label>
+        <label class="field"><span>Steam app IDs to install (comma-separated, optional)</span>
+          <textarea id="steam_apps" placeholder="e.g. 440, 730"></textarea></label>
+        <div class="actions">
+          <button class="primary" type="submit">Save settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Log</h2>
+    <div class="log" id="log">…</div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function pill(el, text, cls) {
+  el.textContent = text;
+  el.className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state');
+    const s = await r.json();
+    pill($('st-enabled'), s.config.enabled ? 'Enabled' : 'Disabled',
+         s.config.enabled ? 'on' : 'off');
+    const phase = s.state.phase || 'idle';
+    pill($('st-phase'), phase, phase === 'running' ? 'on' : (phase === 'stopped' ? 'warn' : ''));
+    pill($('st-window'), s.in_window ? 'Yes' : 'No', s.in_window ? 'on' : '');
+    pill($('st-steam'), s.steam_running ? 'Running' : (s.steam_exe ? 'Stopped' : 'Not found'),
+         s.steam_running ? 'on' : (s.steam_exe ? '' : 'off'));
+    pill($('st-epic'), s.epic_running ? 'Running' : (s.epic_exe ? 'Stopped' : 'Not found'),
+         s.epic_running ? 'on' : (s.epic_exe ? '' : 'off'));
+    $('st-now').textContent = s.now.replace('T', ' ');
+    $('st-url').textContent = (s.urls || []).join('  ·  ') || '—';
+    $('log').textContent = (s.log || []).join('\n') || '(no log yet)';
+    $('log').scrollTop = $('log').scrollHeight;
+    fillForm(s.config);
+  } catch (e) {
+    pill($('st-enabled'), 'Offline', 'off');
+  }
+}
+
+function fillForm(c) {
+  const f = $('cfg');
+  if (f.dataset.dirty === '1') return;
+  $('start_time').value = c.start_time;
+  $('stop_time').value = c.stop_time;
+  $('enabled').checked = !!c.enabled;
+  $('launch_steam').checked = !!c.launch_steam;
+  $('launch_epic').checked = !!c.launch_epic;
+  $('close_launchers_on_stop').checked = !!c.close_launchers_on_stop;
+  $('sleep_on_stop').checked = !!c.sleep_on_stop;
+  $('sleep_grace_minutes').value = c.sleep_grace_minutes;
+  $('port').value = c.port;
+  $('bind_host').value = c.bind_host || '127.0.0.1';
+  $('auth_user').value = c.auth_user || 'admin';
+  $('auth_password').value = '';
+  $('auth_password').placeholder = c.auth_password_set ? '(unchanged)' : '(not set)';
+  $('steam_apps').value = (c.steam_apps || []).join(', ');
+}
+
+$('cfg').addEventListener('input', () => { $('cfg').dataset.dirty = '1'; });
+
+$('cfg').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const payload = {
+    start_time: $('start_time').value,
+    stop_time: $('stop_time').value,
+    enabled: $('enabled').checked,
+    launch_steam: $('launch_steam').checked,
+    launch_epic: $('launch_epic').checked,
+    close_launchers_on_stop: $('close_launchers_on_stop').checked,
+    sleep_on_stop: $('sleep_on_stop').checked,
+    sleep_grace_minutes: parseInt($('sleep_grace_minutes').value, 10) || 0,
+    port: parseInt($('port').value, 10) || 8787,
+    bind_host: $('bind_host').value.trim() || '127.0.0.1',
+    auth_user: $('auth_user').value.trim() || 'admin',
+    auth_password: $('auth_password').value,
+    steam_apps: $('steam_apps').value.split(',').map(s => s.trim()).filter(Boolean),
+  };
+  const r = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const j = await r.json();
+  if (r.ok) {
+    $('cfg').dataset.dirty = '0';
+    toast('Settings saved');
+    refresh();
+  } else {
+    toast('Error: ' + (j.error || 'invalid'));
+  }
+});
+
+async function act(action) {
+  await fetch('/api/action', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action}),
+  });
+  toast('Action: ' + action);
+  setTimeout(refresh, 600);
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
